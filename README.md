@@ -76,6 +76,45 @@ The testbench prints a PASS or FAIL line for each check and `ALL TESTS PASSED` a
   tick later, not in the same tick.
 - Session energy is cleared when a session is interrupted (by a fault or an unplug).
 
+## Why the code is written this way
+
+Each block in the code has a comment banner explaining what it does and why. The main reasons,
+so they are easy to remember when you open the code again:
+
+- **One FSM written once, run for four bays.** Per-bay values are arrays (`state[0:3]`) or
+  4-bit buses, and every block uses a `for` loop with the shared `integer i`. The loop sits
+  inside the `always` block and wraps the whole `case`.
+- **State names are shared constants and never get an index.** `IDLE`, `CHARGING` and the rest
+  are the same values for every bay. The state register went to 3 bits when
+  `CHARGING_INTERRUPTED` became the fifth state, because 2 bits only hold 4 values.
+- **The energy outputs are flattened buses.** Plain Verilog ports cannot be arrays, so bay `i`
+  lives in bits `[i*16 +: 16]` (or `[i*8 +: 8]`). The real values live in the arrays, and one
+  flattening block at the bottom is the only place that touches the wide ports.
+- **`paid` and `start_charge_btn` are latched into `auth_ok` and `start_charge`.** They are
+  one-tick pulses, so the design has to remember them until the session ends.
+- **Faults are latched per bay.** Any of a bay's four fault inputs sets its flag, and only that
+  bay's own clear button clears it, so one bay's fault never touches the others.
+- **`on_reserve` is set when a bay is admitted through the reserve path and cleared whenever
+  that bay is not `CHARGING`.** That one rule covers completion, a fault and a reserve run-out.
+  While the bay keeps charging, neither branch matches, so the flag holds.
+- **`reserve_level`'s first branch is "filling and draining at once, net no change".** That is
+  why, with the default numbers, the reserve settles at a steady level (see Known limitations).
+- **The station status is combinational, not clocked.** Occupied count, charging count, power
+  consumed and power available are live facts about right now, recomputed every cycle from
+  current state. The counts are a sum of bits, the same pattern as in the parking project.
+- **`power_consumed` subtracts the bays on reserve.** They draw from the battery, not the grid.
+  Without that, `power_available` could go negative and silently wrap, since it is unsigned.
+- **`STATION_CAPACITY` is deliberately less than 4 bays' worth of power.** That makes the power
+  scarce, which gives the reserve and the allocation logic something to do.
+- **`power_claimed` fixes the race for the last grid unit.** It is reset to 0 at the top of the
+  next-state block, and each bay that is admitted adds to it, so a later bay in the same cycle
+  sees what is left instead of the stale `power_available`. The lower-numbered bay wins.
+- **Unplugging mid-session has its own state, `CHARGING_INTERRUPTED`.** It is a different event
+  from a normal finish, so it does not go to `COMPLETE`. It lasts one cycle and then goes to
+  `IDLE`, like `COMPLETE`.
+- **A reserve run-out goes back to `IDLE`, not `FAULT`.** It is an interruption, not a fault, so
+  no clear button is needed to try again.
+
 ## Note
 
 This was an individual project. I used AI tools (Claude) to help me with errors, Verilog
